@@ -71,11 +71,17 @@ def _cells_source(version: str, stage: str) -> str:
     """URL of the cell index, readable by duckdb with range requests."""
     prefix = _prefix(version)
     _sas(stage)
-    return (
-        get_container_client(container_name=CONTAINER, stage=stage)
-        .get_blob_client(f"{prefix}/cells.parquet")
-        .url
-    )
+    blob = get_container_client(
+        container_name=CONTAINER, stage=stage
+    ).get_blob_client(f"{prefix}/cells.parquet")
+    # Checked here so that a missing mirror is reported as such; left to
+    # duckdb, the error would print the URL with the SAS token in it.
+    if not blob.exists():
+        raise FileNotFoundError(
+            f"There is no GloFAS {version} reanalysis mirror on {stage} "
+            f"({CONTAINER}/{prefix}/cells.parquet not found)"
+        )
+    return blob.url
 
 
 def _open_group(version: str, stage: str):
@@ -339,6 +345,8 @@ def load_reanalysis(
     ----------
     cells : int or iterable of int
         Cell numbers, from :func:`find_cells` or :func:`load_cells`.
+        Duplicates are dropped and the result is ordered by cell number,
+        not by the order given.
     start, end : str or pd.Timestamp, optional
         First and last ``valid_time`` to return, inclusive. Default is the
         whole loaded period (see :func:`get_reanalysis_coverage`).

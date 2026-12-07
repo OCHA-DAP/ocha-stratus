@@ -158,6 +158,21 @@ def test_missing_sas_raises(monkeypatch):
         glofas.find_cells(lat=26.825, lon=87.125)
 
 
+def test_missing_mirror_raises_without_leaking_the_sas(monkeypatch):
+    """A stage with no mirror says so, and the message carries no URL
+    (the URL holds the SAS token, and error messages get pasted around)."""
+    from unittest.mock import MagicMock
+
+    container = MagicMock()
+    blob = container.get_blob_client.return_value
+    blob.exists.return_value = False
+    blob.url = "https://host/global/x?sig=SECRET"
+    monkeypatch.setattr(glofas, "get_container_client", lambda **kw: container)
+    with pytest.raises(FileNotFoundError, match="no GloFAS v4") as err:
+        glofas.find_cells(lat=26.825, lon=87.125, stage="prod")
+    assert "SECRET" not in str(err.value)
+
+
 # ---------------------------------------------------------------- discharge
 
 
