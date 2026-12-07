@@ -46,11 +46,17 @@ dependencies = [
 dynamic = ["version"]
 
 [project.optional-dependencies]
+zarr = [
+    "zarr>=3.0; python_version >= '3.11'",
+    "adlfs>=2024.12.0; python_version >= '3.11'",
+]
 dev = [
     "ruff>=0.9.6",
     "pre-commit>=3.8.0",
     "python-dotenv>=1.0.1",
-    "pytest"
+    "pytest",
+    "zarr>=3.0; python_version >= '3.11'",
+    "adlfs>=2024.12.0; python_version >= '3.11'",
 ]
 docs = [
     "sphinx>=7.1.0",
