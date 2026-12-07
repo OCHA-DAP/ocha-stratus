@@ -1,0 +1,447 @@
+"""
+Read the team's mirror of the GloFAS river discharge reanalysis.
+
+The mirror holds the whole GloFAS grid (every land cell, daily) in the
+``global`` container, so a point's history is one small read instead of an
+EWDS request. Layout, per GloFAS version::
+
+    glofas/<version>/reanalysis/cells.parquet   one row per land cell
+    glofas/<version>/reanalysis/q.zarr          q (cell, time), m3/s
+    glofas/<version>/reanalysis/q.zarr/_loaded  one JSON record per loaded year
+
+Typical use::
+
+    import ocha_stratus as stratus
+
+    cells = stratus.glofas.find_cells(lat=26.825, lon=87.125)
+    df = stratus.glofas.load_reanalysis(cells["cell"], start="2000-01-01")
+
+Reading the discharge needs ``zarr`` and ``adlfs``, which are not installed
+by default: ``pip install "ocha-stratus[zarr]"`` (Python 3.11 or later).
+"""
+
+import io
+import json
+import logging
+import math
+import os
+from concurrent.futures import ThreadPoolExecutor
+from typing import Iterable, Literal
+
+import duckdb
+import numpy as np
+import pandas as pd
+
+from ..azure_blob import get_container_client
+
+logger = logging.getLogger(__name__)
+
+CONTAINER = "global"
+VERSIONS = ("v4",)
+ACCOUNTS = {"dev": "imb0chd0dev", "prod": "imb0chd0prod"}
+SAS_ENV = {"dev": "DSCI_AZ_BLOB_DEV_SAS", "prod": "DSCI_AZ_BLOB_PROD_SAS"}
+
+# The GloFAS v4 grid: 0.05 degree cells, centre of the north-west cell.
+RESOLUTION = 0.05
+LAT0 = 89.975
+LON0 = -179.975
+EPOCH = pd.Timestamp("1979-01-01")
+KM_PER_DEGREE = 111.195
+
+
+def _prefix(version: str) -> str:
+    if version not in VERSIONS:
+        raise ValueError(
+            f"GloFAS version {version!r} is not mirrored; "
+            f"available: {', '.join(VERSIONS)}"
+        )
+    return f"glofas/{version}/reanalysis"
+
+
+def _sas(stage: str) -> str:
+    if stage not in SAS_ENV:
+        raise ValueError(f"Invalid stage: {stage}")
+    sas = os.getenv(SAS_ENV[stage])
+    if not sas:
+        raise OSError(f"{SAS_ENV[stage]} is not set")
+    return sas
+
+
+def _cells_source(version: str, stage: str) -> str:
+    """URL of the cell index, readable by duckdb with range requests."""
+    prefix = _prefix(version)
+    _sas(stage)
+    return (
+        get_container_client(container_name=CONTAINER, stage=stage)
+        .get_blob_client(f"{prefix}/cells.parquet")
+        .url
+    )
+
+
+def _open_group(version: str, stage: str):
+    """Open the discharge store read-only."""
+    prefix = _prefix(version)
+    sas = _sas(stage)
+    try:
+        import adlfs  # noqa: F401
+        import zarr
+        from zarr.storage import FsspecStore
+    except ImportError as e:
+        raise ImportError(
+            "Reading the GloFAS mirror needs zarr>=3 and adlfs "
+            "(Python 3.11 or later): pip install 'ocha-stratus[zarr]'"
+        ) from e
+    store = FsspecStore.from_url(
+        f"abfs://{CONTAINER}/{prefix}/q.zarr",
+        storage_options={
+            "account_name": ACCOUNTS[stage],
+            "sas_token": sas,
+            # Without timeouts a dropped connection hangs the read forever.
+            "connection_timeout": 60,
+            "read_timeout": 300,
+        },
+        read_only=True,
+    )
+    return zarr.open_group(store, mode="r")
+
+
+def _loaded_records(version: str, stage: str) -> dict:
+    """The per-year load records written by the mirror pipeline."""
+    prefix = _prefix(version)
+    _sas(stage)
+    container = get_container_client(container_name=CONTAINER, stage=stage)
+    names = [
+        blob.name
+        for blob in container.list_blobs(
+            name_starts_with=f"{prefix}/q.zarr/_loaded/"
+        )
+        if blob.name.endswith(".json")
+    ]
+
+    def read(name: str) -> dict:
+        data = container.get_blob_client(name).download_blob().readall()
+        return json.load(io.BytesIO(data))
+
+    # One small blob per year: fetch them together, not one by one.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        records = list(pool.map(read, names))
+    return {
+        name.rsplit("/", 1)[1].removesuffix(".json"): record
+        for name, record in zip(names, records)
+    }
+
+
+def get_reanalysis_coverage(
+    version: str = "v4",
+    stage: Literal["dev", "prod"] = "dev",
+) -> pd.DataFrame:
+    """
+    Report which days of the GloFAS reanalysis are loaded in the mirror.
+
+    The mirror is loaded one EWDS yearly file at a time. A yearly file is
+    stamped from 2 January to 1 January of the next year (see
+    :func:`load_reanalysis` for the time convention), so coverage is given
+    in stamps, not calendar years.
+
+    Parameters
+    ----------
+    version : str, optional
+        GloFAS version, by default "v4"
+    stage : Literal["dev", "prod"], optional
+        Environment stage to load from, by default "dev"
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per loaded yearly file: ``year``, ``first`` and ``last``
+        (the first and last ``valid_time`` it covers), ``days``, and
+        ``complete`` (False when the file ended early).
+
+    Raises
+    ------
+    RuntimeError
+        If the mirror holds no load records.
+    """
+    records = _loaded_records(version, stage)
+    if not records:
+        raise RuntimeError(
+            f"No load records found for GloFAS {version} in the {stage} "
+            "mirror: the store is missing or was never loaded"
+        )
+    rows = [
+        {
+            "year": int(year),
+            "first": pd.Timestamp(rec["first"]),
+            "last": pd.Timestamp(rec["last"]),
+            "days": int(rec["days"]),
+            "complete": bool(rec.get("complete", True)),
+        }
+        for year, rec in records.items()
+    ]
+    return pd.DataFrame(rows).sort_values("year").reset_index(drop=True)
+
+
+def load_cells(
+    bbox: tuple[float, float, float, float] | None = None,
+    min_uparea_km2: float | None = None,
+    version: str = "v4",
+    stage: Literal["dev", "prod"] = "dev",
+) -> pd.DataFrame:
+    """
+    Load the index of GloFAS land cells held in the mirror.
+
+    The full index has about 6.2 million rows; pass ``bbox`` and/or
+    ``min_uparea_km2`` to read only the part needed.
+
+    Parameters
+    ----------
+    bbox : tuple of float, optional
+        (min_lon, min_lat, max_lon, max_lat) in degrees. Cells whose centre
+        falls inside are returned. Default is None (the whole globe).
+    min_uparea_km2 : float, optional
+        Keep only cells with at least this upstream area. Default is None.
+    version : str, optional
+        GloFAS version, by default "v4"
+    stage : Literal["dev", "prod"], optional
+        Environment stage to load from, by default "dev"
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per cell: ``cell`` (the row number in the discharge store),
+        ``row`` and ``col`` (position in the 0.05 degree grid), ``lat`` and
+        ``lon`` (cell centre), ``uparea_km2`` (upstream area) and
+        ``downstream_cell`` (the cell this one drains into, -1 for an
+        outlet).
+    """
+    _prefix(version)
+    source = _cells_source(version, stage)
+    conditions = []
+    params = []
+    if bbox is not None:
+        min_lon, min_lat, max_lon, max_lat = bbox
+        if min_lon > max_lon or min_lat > max_lat:
+            raise ValueError(
+                "bbox must be (min_lon, min_lat, max_lon, max_lat), "
+                f"got {bbox}"
+            )
+        conditions.append("lon BETWEEN ? AND ? AND lat BETWEEN ? AND ?")
+        params += [min_lon, max_lon, min_lat, max_lat]
+    if min_uparea_km2 is not None:
+        conditions.append("uparea_km2 >= ?")
+        params.append(min_uparea_km2)
+    query = (
+        "SELECT cell, row, col, lat, lon, uparea_km2, downstream_cell "
+        f"FROM read_parquet('{source}')"
+    )
+    if conditions:
+        query += " WHERE " + " AND ".join(conditions)
+    query += " ORDER BY cell"
+    return duckdb.connect().execute(query, params).df()
+
+
+def find_cells(
+    lat: float,
+    lon: float,
+    search_cells: int = 0,
+    version: str = "v4",
+    stage: Literal["dev", "prod"] = "dev",
+) -> pd.DataFrame:
+    """
+    Find the GloFAS cell at a point, and optionally its neighbours.
+
+    A gauge's coordinates often sit a few kilometres off the model river,
+    where the cell belongs to a small tributary instead. The upstream area
+    is returned with every cell so the match can be checked: with
+    ``search_cells=1`` or ``2``, pick the neighbour whose ``uparea_km2`` is
+    closest to the gauge's known catchment area.
+
+    Parameters
+    ----------
+    lat, lon : float
+        Point in degrees (EPSG:4326).
+    search_cells : int, optional
+        How many cells to look around the one containing the point: 0
+        returns that cell only, 1 the surrounding 3 x 3 block, and so on.
+        Default is 0.
+    version : str, optional
+        GloFAS version, by default "v4"
+    stage : Literal["dev", "prod"], optional
+        Environment stage to load from, by default "dev"
+
+    Returns
+    -------
+    pd.DataFrame
+        The columns of :func:`load_cells` plus ``distance_km`` (from the
+        point to the cell centre), nearest first.
+
+    Raises
+    ------
+    ValueError
+        If no land cell is found: the point is in the sea or outside the
+        GloFAS domain. This is never filled with a nearby cell silently;
+        widen ``search_cells`` to look further.
+    """
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise ValueError(f"Point out of range: lat {lat}, lon {lon}")
+    if search_cells < 0:
+        raise ValueError("search_cells must be 0 or more")
+    _prefix(version)
+    source = _cells_source(version, stage)
+    row = round((LAT0 - lat) / RESOLUTION)
+    col = round((lon - LON0) / RESOLUTION)
+    query = (
+        "SELECT cell, row, col, lat, lon, uparea_km2, downstream_cell "
+        f"FROM read_parquet('{source}') "
+        "WHERE row BETWEEN ? AND ? AND col BETWEEN ? AND ?"
+    )
+    params = [
+        row - search_cells,
+        row + search_cells,
+        col - search_cells,
+        col + search_cells,
+    ]
+    df = duckdb.connect().execute(query, params).df()
+    if df.empty:
+        where = (
+            "at this point"
+            if search_cells == 0
+            else f"within {search_cells} cells of this point"
+        )
+        raise ValueError(
+            f"No GloFAS {version} land cell {where} (lat {lat}, lon {lon}): "
+            "it is in the sea or outside the model domain"
+        )
+    dlat = (df["lat"] - lat) * KM_PER_DEGREE
+    dlon = (df["lon"] - lon) * KM_PER_DEGREE * math.cos(math.radians(lat))
+    df["distance_km"] = np.hypot(dlat, dlon)
+    return df.sort_values("distance_km").reset_index(drop=True)
+
+
+def load_reanalysis(
+    cells: int | Iterable[int],
+    start: str | pd.Timestamp | None = None,
+    end: str | pd.Timestamp | None = None,
+    allow_unloaded: bool = False,
+    version: str = "v4",
+    stage: Literal["dev", "prod"] = "dev",
+) -> pd.DataFrame:
+    """
+    Load daily river discharge from the GloFAS reanalysis mirror.
+
+    **Time convention.** ``valid_time`` is the stamp GloFAS gives the value:
+    the END of the 24-hour averaging window. The mean discharge over
+    calendar day D is therefore stamped D + 1 day. Nothing is shifted here;
+    subtract one day if you need to line the series up with a source that
+    stamps the start of the day.
+
+    Parameters
+    ----------
+    cells : int or iterable of int
+        Cell numbers, from :func:`find_cells` or :func:`load_cells`.
+    start, end : str or pd.Timestamp, optional
+        First and last ``valid_time`` to return, inclusive. Default is the
+        whole loaded period (see :func:`get_reanalysis_coverage`).
+    allow_unloaded : bool, optional
+        The store's time axis runs past what has been loaded. By default a
+        request touching days that are not loaded raises. Set True to get
+        those days back as NaN instead. Default is False.
+    version : str, optional
+        GloFAS version, by default "v4"
+    stage : Literal["dev", "prod"], optional
+        Environment stage to load from, by default "dev"
+
+    Returns
+    -------
+    pd.DataFrame
+        Long format, one row per cell and day: ``cell``, ``valid_time`` and
+        ``discharge`` (m3/s, mean over the 24 hours ending at
+        ``valid_time``).
+
+    Raises
+    ------
+    ValueError
+        If a cell number is not in the store, the dates are out of order,
+        or the request touches days that are not loaded and
+        ``allow_unloaded`` is False.
+    RuntimeError
+        If a loaded day comes back empty for a cell, which means the store
+        is damaged.
+    ImportError
+        If ``zarr`` and ``adlfs`` are not installed.
+    """
+    cell_ids = np.atleast_1d(np.asarray(cells))
+    if cell_ids.size == 0:
+        raise ValueError("No cells given")
+    if not np.issubdtype(cell_ids.dtype, np.integer):
+        raise ValueError("cells must be integer cell numbers")
+    cell_ids = np.unique(cell_ids)
+    _prefix(version)
+
+    coverage = get_reanalysis_coverage(version=version, stage=stage)
+    loaded = pd.DatetimeIndex([])
+    for rec in coverage.itertuples():
+        loaded = loaded.union(pd.date_range(rec.first, rec.last, freq="D"))
+
+    group = _open_group(version, stage)
+    q = group["q"]
+    n_cells, n_times = q.shape
+    if cell_ids.min() < 0 or cell_ids.max() >= n_cells:
+        raise ValueError(
+            f"Cell numbers must be between 0 and {n_cells - 1}; got "
+            f"{cell_ids.min()} to {cell_ids.max()}"
+        )
+    units = group["time"].attrs.get("units")
+    if units != f"days since {EPOCH.date()}":
+        raise RuntimeError(
+            f"Unexpected time units in the GloFAS {version} mirror: {units!r}"
+        )
+    axis = EPOCH + pd.to_timedelta(np.asarray(group["time"][:]), unit="D")
+
+    start = pd.Timestamp(start) if start is not None else loaded.min()
+    end = pd.Timestamp(end) if end is not None else loaded.max()
+    if start > end:
+        raise ValueError(f"start {start.date()} is after end {end.date()}")
+    wanted = pd.date_range(start.normalize(), end.normalize(), freq="D")
+
+    missing = wanted.difference(loaded)
+    if len(missing) and not allow_unloaded:
+        raise ValueError(
+            f"{len(missing)} of the {len(wanted)} days requested are not "
+            f"loaded in the GloFAS {version} mirror (first missing "
+            f"{missing.min().date()}, last {missing.max().date()}). Loaded: "
+            f"{loaded.min().date()} to {loaded.max().date()}. Pass "
+            "allow_unloaded=True to get them back as NaN."
+        )
+    on_axis = wanted.intersection(axis)
+    if len(on_axis) != len(wanted):
+        raise ValueError(
+            f"Requested days fall outside the store's time axis "
+            f"({axis.min().date()} to {axis.max().date()})"
+        )
+
+    i0 = int(axis.get_loc(wanted[0]))
+    i1 = int(axis.get_loc(wanted[-1])) + 1
+    if i1 - i0 != len(wanted):
+        raise RuntimeError(
+            f"The time axis of the GloFAS {version} mirror has gaps between "
+            f"{wanted[0].date()} and {wanted[-1].date()}"
+        )
+    values = np.asarray(q.get_orthogonal_selection((cell_ids, slice(i0, i1))))
+
+    is_loaded = np.asarray(wanted.isin(loaded))
+    empty = np.isnan(values[:, is_loaded])
+    if empty.any():
+        bad = cell_ids[empty.any(axis=1)]
+        raise RuntimeError(
+            f"The GloFAS {version} mirror returned no data on loaded days "
+            f"for cell(s) {bad[:5].tolist()}: the store is damaged"
+        )
+
+    return pd.DataFrame(
+        {
+            "cell": np.repeat(cell_ids, len(wanted)),
+            "valid_time": np.tile(wanted.values, len(cell_ids)),
+            "discharge": values.reshape(-1),
+        }
+    )

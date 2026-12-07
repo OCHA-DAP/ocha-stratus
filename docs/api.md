@@ -81,3 +81,16 @@ Dataset-specific loading functions.
 ```{eval-rst}
 .. autofunction:: ocha_stratus.emdat.load_emdat_from_blob
 ```
+
+### GloFAS river discharge reanalysis
+
+Reads the team's mirror of the GloFAS reanalysis (every land cell, daily).
+Loading discharge needs the optional `zarr` extra:
+`pip install "ocha-stratus[zarr]"` (Python 3.11 or later).
+
+```{eval-rst}
+.. autofunction:: ocha_stratus.glofas.find_cells
+.. autofunction:: ocha_stratus.glofas.load_cells
+.. autofunction:: ocha_stratus.glofas.load_reanalysis
+.. autofunction:: ocha_stratus.glofas.get_reanalysis_coverage
+```
