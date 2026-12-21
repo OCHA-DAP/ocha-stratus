@@ -57,6 +57,10 @@ KM_PER_DEGREE = 111.195
 # It is far above the float error of the index arithmetic (about 1e-11
 # cells) and far below the precision of any real coordinate (5e-8 degrees).
 EDGE_TOLERANCE = 1e-6
+# Default ceiling on what load_reanalysis returns. A row (cell, valid_time,
+# discharge) takes 20 bytes, so this is about 2 GB as a DataFrame.
+MAX_ROWS = 100_000_000
+BYTES_PER_ROW = 20
 
 
 def _prefix(version: str) -> str:
@@ -365,6 +369,7 @@ def load_reanalysis(
     start: str | pd.Timestamp | None = None,
     end: str | pd.Timestamp | None = None,
     allow_unloaded: bool = False,
+    max_rows: int = MAX_ROWS,
     version: str = "v4",
     stage: Literal["dev", "prod"] = "dev",
 ) -> pd.DataFrame:
@@ -390,6 +395,12 @@ def load_reanalysis(
         The store's time axis runs past what has been loaded. By default a
         request touching days that are not loaded raises. Set True to get
         those days back as NaN instead. Default is False.
+    max_rows : int, optional
+        The most rows (cells x days) a call may return. A larger request
+        raises before anything is read, because the result is held in
+        memory: the whole period for every cell in a 10 degree box is about
+        13 GB. Default is 100 million rows, about 2 GB. Raise it only on a
+        machine with the memory for it.
     version : str, optional
         GloFAS version, by default "v4"
     stage : Literal["dev", "prod"], optional
@@ -406,8 +417,8 @@ def load_reanalysis(
     ------
     ValueError
         If a cell number is not in the store, the dates are out of order,
-        or the request touches days that are not loaded and
-        ``allow_unloaded`` is False.
+        the request is larger than ``max_rows``, or it touches days that
+        are not loaded and ``allow_unloaded`` is False.
     RuntimeError
         If a loaded day comes back empty for a cell, which means the store
         is damaged.
@@ -447,6 +458,16 @@ def load_reanalysis(
     if start > end:
         raise ValueError(f"start {start.date()} is after end {end.date()}")
     wanted = pd.date_range(start.normalize(), end.normalize(), freq="D")
+
+    n_rows = len(cell_ids) * len(wanted)
+    if n_rows > max_rows:
+        raise ValueError(
+            f"This request is {len(cell_ids):,} cells x {len(wanted):,} days "
+            f"= {n_rows:,} rows, about {n_rows * BYTES_PER_ROW / 1e9:,.1f} "
+            f"GB in memory; the limit is {max_rows:,} rows. Ask for fewer "
+            "cells (min_uparea_km2 in load_cells), a shorter period (start, "
+            "end), or pass a higher max_rows if the machine has the memory."
+        )
 
     missing = wanted.difference(loaded)
     if len(missing) and not allow_unloaded:

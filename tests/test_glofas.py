@@ -261,6 +261,16 @@ def test_load_reanalysis_allow_unloaded_returns_nan(store):
     assert df["discharge"].isna().tolist() == [False, False, True, True]
 
 
+def test_load_reanalysis_refuses_a_request_over_the_row_budget(store):
+    """A box of cells over the whole period can be many GB and kill the
+    machine; the size is checked before anything is read. Here 8 cells x
+    365 days = 2,920 rows against a limit of 2,919."""
+    with pytest.raises(ValueError, match=r"8 cells x 365 days = 2,920 rows"):
+        glofas.load_reanalysis(range(8), max_rows=2919)
+    # At the limit it goes through: the budget is deliberate, not a guess.
+    assert len(glofas.load_reanalysis(range(8), max_rows=2920)) == 2920
+
+
 def test_load_reanalysis_rejects_bad_cells(store):
     with pytest.raises(ValueError, match="between 0 and 7"):
         glofas.load_reanalysis(8)
