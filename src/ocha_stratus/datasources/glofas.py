@@ -320,6 +320,10 @@ def find_cells(
     ``search_cells`` is 0. Neighbouring cells can differ by orders of
     magnitude in upstream area, so choose between them by ``uparea_km2``.
 
+    The grid is not wrapped at the antimeridian: at longitude 180 or -180,
+    and in a neighbour search from the first or last column, only the
+    cells on the near side are returned.
+
     Parameters
     ----------
     lat, lon : float
