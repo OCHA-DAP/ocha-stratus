@@ -13,8 +13,13 @@ Typical use::
 
     import ocha_stratus as stratus
 
-    cells = stratus.glofas.find_cells(lat=26.825, lon=87.125)
-    df = stratus.glofas.load_reanalysis(cells["cell"], start="2000-01-01")
+    # The cells around a gauge, each with its upstream area. The cell under
+    # the coordinates is often a small tributary next to the river, so
+    # look, and pick the cell whose upstream area matches the gauge's
+    # catchment (here the Koshi at Chatara, about 54,000 km2).
+    near = stratus.glofas.find_cells(lat=26.85, lon=87.15, search_cells=1)
+    print(near[["cell", "uparea_km2", "distance_km"]])
+    df = stratus.glofas.load_reanalysis(3937844, start="2000-01-01")
 
 Reading the discharge needs ``zarr`` and ``adlfs``, which are not installed
 by default: ``pip install "ocha-stratus[zarr]"`` (Python 3.11 or later).
@@ -25,6 +30,7 @@ import json
 import logging
 import math
 import os
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from typing import Iterable, Literal
 
@@ -47,6 +53,10 @@ LAT0 = 89.975
 LON0 = -179.975
 EPOCH = pd.Timestamp("1979-01-01")
 KM_PER_DEGREE = 111.195
+# A point this close to a cell edge, in cells, is treated as on the edge.
+# It is far above the float error of the index arithmetic (about 1e-11
+# cells) and far below the precision of any real coordinate (5e-8 degrees).
+EDGE_TOLERANCE = 1e-6
 
 
 def _prefix(version: str) -> str:
@@ -65,6 +75,17 @@ def _sas(stage: str) -> str:
     if not sas:
         raise OSError(f"{SAS_ENV[stage]} is not set")
     return sas
+
+
+def _touching(position: float) -> list[int]:
+    """
+    Grid indices of the cells a position touches, in cells from the first
+    cell centre: one index, or two when the position is on the edge between
+    two cells.
+    """
+    low = math.floor(position + 0.5 - EDGE_TOLERANCE)
+    high = math.floor(position + 0.5 + EDGE_TOLERANCE)
+    return list(range(low, high + 1))
 
 
 def _cells_source(version: str, stage: str) -> str:
@@ -262,14 +283,21 @@ def find_cells(
     ``search_cells=1`` or ``2``, pick the neighbour whose ``uparea_km2`` is
     closest to the gauge's known catchment area.
 
+    Cell edges fall on every multiple of 0.05 degrees, so a coordinate
+    given to one decimal sits on an edge or a corner and belongs to no
+    single cell. Every cell touching the point is then returned (2 on an
+    edge, 4 on a corner, fewer where some are sea), with a warning when
+    ``search_cells`` is 0. Neighbouring cells can differ by orders of
+    magnitude in upstream area, so choose between them by ``uparea_km2``.
+
     Parameters
     ----------
     lat, lon : float
         Point in degrees (EPSG:4326).
     search_cells : int, optional
         How many cells to look around the one containing the point: 0
-        returns that cell only, 1 the surrounding 3 x 3 block, and so on.
-        Default is 0.
+        returns that cell only (or all the cells touching a point on an
+        edge), 1 the surrounding 3 x 3 block, and so on. Default is 0.
     version : str, optional
         GloFAS version, by default "v4"
     stage : Literal["dev", "prod"], optional
@@ -294,18 +322,18 @@ def find_cells(
         raise ValueError("search_cells must be 0 or more")
     _prefix(version)
     source = _cells_source(version, stage)
-    row = round((LAT0 - lat) / RESOLUTION)
-    col = round((lon - LON0) / RESOLUTION)
+    rows = _touching((LAT0 - lat) / RESOLUTION)
+    cols = _touching((lon - LON0) / RESOLUTION)
     query = (
         "SELECT cell, row, col, lat, lon, uparea_km2, downstream_cell "
         f"FROM read_parquet('{source}') "
         "WHERE row BETWEEN ? AND ? AND col BETWEEN ? AND ?"
     )
     params = [
-        row - search_cells,
-        row + search_cells,
-        col - search_cells,
-        col + search_cells,
+        rows[0] - search_cells,
+        rows[-1] + search_cells,
+        cols[0] - search_cells,
+        cols[-1] + search_cells,
     ]
     df = duckdb.connect().execute(query, params).df()
     if df.empty:
@@ -317,6 +345,14 @@ def find_cells(
         raise ValueError(
             f"No GloFAS {version} land cell {where} (lat {lat}, lon {lon}): "
             "it is in the sea or outside the model domain"
+        )
+    if search_cells == 0 and len(df) > 1:
+        warnings.warn(
+            f"lat {lat}, lon {lon} is on the edge between {len(df)} GloFAS "
+            "cells, with upstream areas of "
+            f"{', '.join(f'{a:,.0f}' for a in sorted(df['uparea_km2']))} "
+            "km2. All are returned: choose one by uparea_km2.",
+            stacklevel=2,
         )
     dlat = (df["lat"] - lat) * KM_PER_DEGREE
     dlon = (df["lon"] - lon) * KM_PER_DEGREE * math.cos(math.radians(lat))

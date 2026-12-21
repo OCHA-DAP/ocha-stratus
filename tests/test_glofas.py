@@ -121,6 +121,45 @@ def test_find_cells_search_returns_neighbours_nearest_first(cells):
     assert {"cell", "uparea_km2", "downstream_cell"} <= set(df.columns)
 
 
+def test_find_cells_on_a_corner_returns_every_cell_touching_it(cells):
+    """Cell edges are on multiples of 0.05 degrees, so a coordinate given
+    to one decimal is on a corner. Rounding used to pick one of the four
+    cells by float error: the 40 km2 tributary instead of the 54,000 km2
+    river. All four must come back, and the caller is warned."""
+    with pytest.warns(UserWarning, match="on the edge between 4"):
+        df = glofas.find_cells(lat=26.85, lon=87.15)
+    assert set(zip(df["row"], df["col"])) == {
+        (1262, 5342),
+        (1262, 5343),
+        (1263, 5342),
+        (1263, 5343),
+    }
+    assert df["distance_km"].max() == pytest.approx(df["distance_km"].min())
+    assert df["uparea_km2"].max() == pytest.approx(54000.0)
+
+
+def test_find_cells_on_an_edge_returns_both_cells(cells):
+    """On an edge but not a corner: the two cells sharing that edge."""
+    with pytest.warns(UserWarning, match="on the edge between 2"):
+        df = glofas.find_cells(lat=26.825, lon=87.15)
+    assert set(zip(df["row"], df["col"])) == {(1263, 5342), (1263, 5343)}
+
+
+def test_find_cells_just_off_an_edge_returns_one_cell(cells, recwarn):
+    """A point clearly inside a cell, however close to the edge, is not
+    a tie and does not warn."""
+    df = glofas.find_cells(lat=26.84, lon=87.1500001)
+    assert list(zip(df["row"], df["col"])) == [(1263, 5343)]
+    assert not recwarn.list
+
+
+def test_find_cells_search_around_a_corner_is_symmetric(cells):
+    """The search block is built around all the cells touching the point,
+    so no side is left out: here the whole fixture, minus the sea cell."""
+    df = glofas.find_cells(lat=26.85, lon=87.15, search_cells=1)
+    assert len(df) == 8
+
+
 def test_find_cells_raises_at_sea(cells):
     """A point with no land cell is an error, never a nearby cell."""
     sea_lat = glofas.LAT0 - SEA[0] * glofas.RESOLUTION
