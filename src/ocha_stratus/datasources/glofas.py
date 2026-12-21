@@ -30,6 +30,7 @@ import json
 import logging
 import math
 import os
+import re
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from typing import Iterable, Literal
@@ -99,14 +100,37 @@ def _cells_source(version: str, stage: str) -> str:
     blob = get_container_client(
         container_name=CONTAINER, stage=stage
     ).get_blob_client(f"{prefix}/cells.parquet")
-    # Checked here so that a missing mirror is reported as such; left to
-    # duckdb, the error would print the URL with the SAS token in it.
+    # Checked here so that a missing mirror is reported as such, not as a
+    # duckdb IO error.
     if not blob.exists():
         raise FileNotFoundError(
             f"There is no GloFAS {version} reanalysis mirror on {stage} "
             f"({CONTAINER}/{prefix}/cells.parquet not found)"
         )
     return blob.url
+
+
+def _query_cells(source: str, query: str, params: list) -> pd.DataFrame:
+    """
+    Run a query on the cell index, keeping the SAS token out of any error.
+
+    duckdb puts the file URL, query string included, in its IO errors (a
+    dropped connection, a timeout), and error messages get pasted around.
+    """
+    failure = None
+    try:
+        return duckdb.connect().execute(query, params).df()
+    except duckdb.Error as e:
+        base, _, token = source.partition("?")
+        # The query string wherever the URL appears, whole or cut short...
+        message = re.sub(re.escape(base) + r"\?[^\s'\"]*", base, str(e))
+        # ... and the token itself, should it appear any other way.
+        if token:
+            message = message.replace(token, "<SAS removed>")
+        failure = type(e)(message)
+    # Raised outside the except block so that the original error, which
+    # holds the token, is not chained to this one in the traceback.
+    raise failure
 
 
 def _open_group(version: str, stage: str):
@@ -268,7 +292,7 @@ def load_cells(
     if conditions:
         query += " WHERE " + " AND ".join(conditions)
     query += " ORDER BY cell"
-    return duckdb.connect().execute(query, params).df()
+    return _query_cells(source, query, params)
 
 
 def find_cells(
@@ -339,7 +363,7 @@ def find_cells(
         cols[0] - search_cells,
         cols[-1] + search_cells,
     ]
-    df = duckdb.connect().execute(query, params).df()
+    df = _query_cells(source, query, params)
     if df.empty:
         where = (
             "at this point"

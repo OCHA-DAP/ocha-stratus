@@ -212,6 +212,29 @@ def test_missing_mirror_raises_without_leaking_the_sas(monkeypatch):
     assert "SECRET" not in str(err.value)
 
 
+def test_a_failed_read_of_the_index_does_not_leak_the_sas(
+    tmp_path, monkeypatch
+):
+    """duckdb names the file it could not read, query string and all. The
+    error must still say what failed, but the token must not be in the
+    message or anywhere in the traceback (no chained original error)."""
+    import traceback
+
+    import duckdb
+
+    source = f"{tmp_path}/cells.parquet?sv=2024&sig=SECRET"
+    monkeypatch.setattr(glofas, "_cells_source", lambda v, s: source)
+    for call in (
+        lambda: glofas.load_cells(),
+        lambda: glofas.find_cells(lat=26.825, lon=87.125),
+    ):
+        with pytest.raises(duckdb.IOException, match="cells.parquet") as err:
+            call()
+        shown = "".join(traceback.format_exception(err.value))
+        assert "SECRET" not in shown
+        assert "sig=" not in shown
+
+
 # ---------------------------------------------------------------- discharge
 
 
