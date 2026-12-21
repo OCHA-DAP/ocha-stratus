@@ -47,7 +47,7 @@ dynamic = ["version"]
 
 [project.optional-dependencies]
 zarr = [
-    "zarr>=3.0; python_version >= '3.11'",
+    "zarr>=3.0.8; python_version >= '3.11'",
     "adlfs>=2024.12.0; python_version >= '3.11'",
 ]
 dev = [
@@ -55,7 +55,7 @@ dev = [
     "pre-commit>=3.8.0",
     "python-dotenv>=1.0.1",
     "pytest",
-    "zarr>=3.0; python_version >= '3.11'",
+    "zarr>=3.0.8; python_version >= '3.11'",
     "adlfs>=2024.12.0; python_version >= '3.11'",
 ]
 docs = [

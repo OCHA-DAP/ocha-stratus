@@ -1419,8 +1419,8 @@ resolution-markers = [
     "python_full_version >= '3.11' and python_full_version < '3.11.5' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
-    { name = "lazy-importer", marker = "python_full_version >= '3.11' and python_full_version < '3.15'" },
-    { name = "zipp", marker = "python_full_version >= '3.11'" },
+    { name = "lazy-importer", marker = "python_full_version == '3.11.*'" },
+    { name = "zipp", marker = "python_full_version == '3.11.*'" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/a6/91/0ef39e4ef4407de276289a3759977ac3a8cc546f59c55d725750eae3f41b/importlib_metadata-10.2.0.tar.gz", hash = "sha256:9413a2029fd9ca5669d27f1386071bbfe3c7ebca0545692ec975088241fe1d79", size = 72457, upload-time = "2026-11-09T19:09:10.915Z" }
 wheels = [
@@ -2655,8 +2655,8 @@ requires-dist = [
     { name = "sqlalchemy", specifier = ">=2.0.36" },
     { name = "tqdm", specifier = ">=4.67.1" },
     { name = "xarray", specifier = ">=2024.7.0" },
-    { name = "zarr", marker = "python_full_version >= '3.11' and extra == 'dev'", specifier = ">=3.0" },
-    { name = "zarr", marker = "python_full_version >= '3.11' and extra == 'zarr'", specifier = ">=3.0" },
+    { name = "zarr", marker = "python_full_version >= '3.11' and extra == 'dev'", specifier = ">=3.0.8" },
+    { name = "zarr", marker = "python_full_version >= '3.11' and extra == 'zarr'", specifier = ">=3.0.8" },
 ]
 provides-extras = ["dev", "docs", "zarr"]
 

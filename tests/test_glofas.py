@@ -84,11 +84,14 @@ def store(tmp_path, monkeypatch, cells):
         dimension_names=("cell", "time"),
     )
     q[:] = values
+    # Created empty then filled: create_array(data=...) needs zarr 3.1.
     time = root.create_array(
         "time",
-        data=(AXIS - glofas.EPOCH).days.values.astype("int32"),
+        shape=(len(AXIS),),
+        dtype="int32",
         dimension_names=("time",),
     )
+    time[:] = (AXIS - glofas.EPOCH).days.values.astype("int32")
     time.attrs["units"] = "days since 1979-01-01"
     monkeypatch.setattr(
         glofas,
