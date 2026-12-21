@@ -319,6 +319,9 @@ def find_cells(
     edge, 4 on a corner, fewer where some are sea), with a warning when
     ``search_cells`` is 0. Neighbouring cells can differ by orders of
     magnitude in upstream area, so choose between them by ``uparea_km2``.
+    A coordinate held as float32 is not exactly on the edge (87.15 becomes
+    87.1500015) and gets the single cell on that side, with no warning:
+    another reason to search the neighbours.
 
     The grid is not wrapped at the antimeridian: at longitude 180 or -180,
     and in a neighbour search from the first or last column, only the
