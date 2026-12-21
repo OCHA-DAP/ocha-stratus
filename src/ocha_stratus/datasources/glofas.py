@@ -29,6 +29,7 @@ import io
 import json
 import logging
 import math
+import operator
 import os
 import re
 import warnings
@@ -274,7 +275,8 @@ def load_cells(
     conditions = []
     params = []
     if bbox is not None:
-        min_lon, min_lat, max_lon, max_lat = bbox
+        # float(): duckdb cannot bind numpy scalars as parameters.
+        min_lon, min_lat, max_lon, max_lat = (float(v) for v in bbox)
         if min_lon > max_lon or min_lat > max_lat:
             raise ValueError(
                 "bbox must be (min_lon, min_lat, max_lon, max_lat), "
@@ -284,7 +286,7 @@ def load_cells(
         params += [min_lon, max_lon, min_lat, max_lat]
     if min_uparea_km2 is not None:
         conditions.append("uparea_km2 >= ?")
-        params.append(min_uparea_km2)
+        params.append(float(min_uparea_km2))
     query = (
         "SELECT cell, row, col, lat, lon, uparea_km2, downstream_cell "
         f"FROM read_parquet('{source}')"
@@ -344,6 +346,10 @@ def find_cells(
         GloFAS domain. This is never filled with a nearby cell silently;
         widen ``search_cells`` to look further.
     """
+    # Plain Python numbers: duckdb cannot bind numpy scalars as parameters.
+    # operator.index refuses a fractional search_cells instead of cutting it.
+    lat, lon = float(lat), float(lon)
+    search_cells = operator.index(search_cells)
     if not (-90 <= lat <= 90 and -180 <= lon <= 180):
         raise ValueError(f"Point out of range: lat {lat}, lon {lon}")
     if search_cells < 0:
@@ -413,8 +419,9 @@ def load_reanalysis(
         Duplicates are dropped and the result is ordered by cell number,
         not by the order given.
     start, end : str or pd.Timestamp, optional
-        First and last ``valid_time`` to return, inclusive. Default is the
-        whole loaded period (see :func:`get_reanalysis_coverage`).
+        First and last ``valid_time`` to return, inclusive, without a time
+        zone (``valid_time`` is in UTC). Default is the whole loaded period
+        (see :func:`get_reanalysis_coverage`).
     allow_unloaded : bool, optional
         The store's time axis runs past what has been loaded. By default a
         request touching days that are not loaded raises. Set True to get
@@ -440,9 +447,10 @@ def load_reanalysis(
     Raises
     ------
     ValueError
-        If a cell number is not in the store, the dates are out of order,
-        the request is larger than ``max_rows``, or it touches days that
-        are not loaded and ``allow_unloaded`` is False.
+        If a cell number is not in the store, the dates are out of order
+        or carry a time zone, the request is larger than ``max_rows``, or
+        it touches days that are not loaded and ``allow_unloaded`` is
+        False.
     RuntimeError
         If a loaded day comes back empty for a cell, which means the store
         is damaged.
@@ -455,6 +463,12 @@ def load_reanalysis(
     if not np.issubdtype(cell_ids.dtype, np.integer):
         raise ValueError("cells must be integer cell numbers")
     cell_ids = np.unique(cell_ids)
+    for name, value in (("start", start), ("end", end)):
+        if value is not None and pd.Timestamp(value).tzinfo is not None:
+            raise ValueError(
+                f"{name} has a time zone ({value}). valid_time is in UTC "
+                "and carries no time zone: pass a date without one."
+            )
     _prefix(version)
 
     coverage = get_reanalysis_coverage(version=version, stage=stage)

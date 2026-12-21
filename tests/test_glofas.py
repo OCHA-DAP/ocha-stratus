@@ -180,6 +180,24 @@ def test_load_cells_filters(cells):
         glofas.load_cells(bbox=(88, 26, 87, 27))
 
 
+def test_numpy_scalars_are_accepted(cells):
+    """Arguments usually come out of a DataFrame or an array, so they are
+    numpy scalars, which duckdb refuses to bind as query parameters."""
+    df = glofas.find_cells(
+        lat=np.float64(26.825),
+        lon=np.float32(87.125),
+        search_cells=np.int64(1),
+    )
+    assert len(df) == 8
+    for threshold in (np.int64(1000), np.float32(1000), np.float64(1000)):
+        assert len(glofas.load_cells(min_uparea_km2=threshold)) == 2
+    box = np.array([87.1, 26.8, 87.15, 26.85], dtype="float32")
+    assert len(glofas.load_cells(bbox=box)) == 1
+    # A fractional search distance is a mistake, not something to round.
+    with pytest.raises(TypeError):
+        glofas.find_cells(lat=26.825, lon=87.125, search_cells=1.5)
+
+
 def test_unknown_version_raises(cells):
     """v5 is not mirrored; asking for it must not return v4 data."""
     with pytest.raises(ValueError, match="not mirrored"):
@@ -265,6 +283,19 @@ def test_load_reanalysis_date_window(store):
     np.testing.assert_array_equal(
         df["discharge"].values, store[2, i0 : i0 + 10]
     )
+
+
+def test_load_reanalysis_refuses_dates_with_a_time_zone(store):
+    """valid_time has no time zone. A zoned date used to fail with a
+    misleading "not loaded" error, or a TypeError when only one end had a
+    zone; converting it silently could move the window by a day."""
+    zoned = pd.Timestamp("2000-03-01", tz="Asia/Kathmandu")
+    with pytest.raises(ValueError, match="start has a time zone"):
+        glofas.load_reanalysis(2, start=zoned, end="2000-03-10")
+    with pytest.raises(ValueError, match="end has a time zone"):
+        glofas.load_reanalysis(2, start="2000-02-01", end=zoned)
+    with pytest.raises(ValueError, match="start has a time zone"):
+        glofas.load_reanalysis(2, start="2000-03-01T00:00:00Z")
 
 
 def test_load_reanalysis_raises_on_unloaded_days(store):
