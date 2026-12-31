@@ -45,11 +45,12 @@ from ..azure_blob import get_container_client
 logger = logging.getLogger(__name__)
 
 CONTAINER = "global"
-VERSIONS = ("v4",)
+VERSIONS = ("v4", "v5")
 ACCOUNTS = {"dev": "imb0chd0dev", "prod": "imb0chd0prod"}
 SAS_ENV = {"dev": "DSCI_AZ_BLOB_DEV_SAS", "prod": "DSCI_AZ_BLOB_PROD_SAS"}
 
-# The GloFAS v4 grid: 0.05 degree cells, centre of the north-west cell.
+# The GloFAS grid, the same in v4 and v5: 0.05 degree cells, centre of the
+# north-west cell.
 RESOLUTION = 0.05
 LAT0 = 89.975
 LON0 = -179.975
