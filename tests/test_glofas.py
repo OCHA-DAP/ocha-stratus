@@ -202,13 +202,20 @@ def test_numpy_scalars_are_accepted(cells):
 
 
 def test_unknown_version_raises(cells):
-    """v5 is not mirrored; asking for it must not return v4 data."""
+    """A version with no mirror must not return another version's data."""
     with pytest.raises(ValueError, match="not mirrored"):
-        glofas.find_cells(lat=26.825, lon=87.125, version="v5")
+        glofas.find_cells(lat=26.825, lon=87.125, version="v3")
     with pytest.raises(ValueError, match="not mirrored"):
-        glofas.load_cells(version="v5")
+        glofas.load_cells(version="v3")
     with pytest.raises(ValueError, match="not mirrored"):
-        glofas.load_reanalysis(0, version="v5")
+        glofas.load_reanalysis(0, version="v3")
+
+
+def test_each_version_reads_its_own_store():
+    """v4 and v5 are separate stores with the same layout. The version picks
+    the folder, and nothing else."""
+    assert glofas._prefix("v4") == "glofas/v4/reanalysis"
+    assert glofas._prefix("v5") == "glofas/v5/reanalysis"
 
 
 def test_missing_sas_raises(monkeypatch):
