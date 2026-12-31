@@ -81,3 +81,23 @@ Dataset-specific loading functions.
 ```{eval-rst}
 .. autofunction:: ocha_stratus.emdat.load_emdat_from_blob
 ```
+
+### GloFAS river discharge reanalysis
+
+Reads the team's mirror of the GloFAS reanalysis (every land cell, daily).
+Loading discharge needs the optional `zarr` extra:
+`pip install "ocha-stratus[zarr]"` (Python 3.11 or later).
+
+On a cluster that ships numpy 1 (Databricks Runtime 15.4 has 1.23.5), the
+extra upgrades numpy, by default to numpy 2, which can break the runtime's
+compiled packages. To stay on numpy 1, install it as
+`pip install "ocha-stratus[zarr]" "numpy<2"`: that resolves to zarr 3.1.5 and
+numpy 1.26. Keep the pyarrow the cluster ships: recent pyarrow releases do
+not import under numpy 1.
+
+```{eval-rst}
+.. autofunction:: ocha_stratus.glofas.find_cells
+.. autofunction:: ocha_stratus.glofas.load_cells
+.. autofunction:: ocha_stratus.glofas.load_reanalysis
+.. autofunction:: ocha_stratus.glofas.get_reanalysis_coverage
+```
